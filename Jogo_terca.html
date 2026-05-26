@@ -1,0 +1,1118 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pixel Coop Keys - 2 Players</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      min-height: 100vh;
+      background: #ececec;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "Courier New", monospace;
+      color: #247a12;
+      overflow: hidden;
+    }
+    .game-shell {
+      width: min(1120px, 98vw);
+      display: grid;
+      gap: 10px;
+    }
+    .top-info {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: #2b8f17;
+      font-weight: 900;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      text-shadow: 3px 3px 0 #b9d9b2;
+    }
+    .top-info h1 { font-size: clamp(18px, 2.8vw, 36px); }
+    .controls {
+      font-size: clamp(11px, 1.2vw, 15px);
+      color: #6a40b8;
+      text-shadow: none;
+      text-align: right;
+      line-height: 1.4;
+    }
+    .canvas-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border: 8px solid #38a813;
+      background: #f3f3f3;
+      box-shadow: 0 0 0 8px #d8d8d8, 0 18px 40px rgba(0,0,0,0.18);
+      image-rendering: pixelated;
+      overflow: hidden;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      background: #efefef;
+    }
+    .help {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13px;
+      color: #333;
+      line-height: 1.5;
+    }
+    .help strong { color: #2b8f17; }
+    .btn {
+      border: 4px solid #2b8f17;
+      background: white;
+      color: #2b8f17;
+      font-family: "Courier New", monospace;
+      font-weight: 900;
+      padding: 8px 14px;
+      cursor: pointer;
+      box-shadow: 4px 4px 0 #b9d9b2;
+      white-space: nowrap;
+    }
+    .btn:active { transform: translate(3px,3px); box-shadow: 1px 1px 0 #b9d9b2; }
+    @media (max-width: 760px) {
+      body { align-items: flex-start; padding-top: 10px; overflow: auto; }
+      .help { flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+<main class="game-shell">
+  <section class="top-info">
+    <h1>Pixel Coop Keys</h1>
+    <div class="controls">
+      P1: A/D+W pular | F atirar<br>
+      P2: ←/→+↑ pular | L atirar<br>
+      Pulo duplo | Matar inimigos!
+    </div>
+  </section>
+  <section class="canvas-wrap">
+    <canvas id="game" width="960" height="540"></canvas>
+  </section>
+  <section class="help">
+    <p><strong>Objetivo:</strong> peguem as chaves e abram a porta juntos. Use armas para eliminar inimigos!</p>
+    <p><strong>Boss (Fase 3):</strong> ele precisa de <strong>10 tiros</strong> para morrer. Coordenem os ataques!</p>
+    <button class="btn" onclick="restartGame()">Reiniciar</button>
+  </section>
+</main>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+const WIDTH = canvas.width;
+const HEIGHT = canvas.height;
+
+const keys = {};
+const justPressed = {};
+let currentLevelIndex = 0;
+let gamePaused = false;
+let message = "";
+let messageTimer = 0;
+let score = 0;
+let best = 0;
+let cameraShake = 0;
+let gameOverScreen = false;
+let victoryScreen = false;
+let screenTimer = 0;
+
+const gravity = 0.32;
+const maxFallSpeed = 9;
+
+// --- Projectiles ---
+let projectiles = [];
+
+function spawnProjectile(x, y, dirX, color, ownerId) {
+  projectiles.push({ x, y, w: 14, h: 7, vx: dirX * 10, vy: 0, color, ownerId, alive: true });
+}
+
+// --- Players ---
+const players = [
+  {
+    id: "p1", label: "P1",
+    x: 72, y: 400, spawnX: 72, spawnY: 400,
+    w: 28, h: 34, vx: 0, vy: 0,
+    speed: 2.1, jump: 8.8, doubleJump: 7.8,
+    maxJumps: 2, jumpsLeft: 2, grounded: false,
+    lives: 3, hasKey: false, facingDir: 1,
+    shootCooldown: 0,
+    color: "#9b59d0", dark: "#65339b",
+    controls: { left: "a", right: "d", jump: "w", shoot: "f" }
+  },
+  {
+    id: "p2", label: "P2",
+    x: 125, y: 400, spawnX: 125, spawnY: 400,
+    w: 28, h: 34, vx: 0, vy: 0,
+    speed: 2.1, jump: 8.8, doubleJump: 7.8,
+    maxJumps: 2, jumpsLeft: 2, grounded: false,
+    lives: 3, hasKey: false, facingDir: 1,
+    shootCooldown: 0,
+    color: "#3993d4", dark: "#21679c",
+    controls: { left: "arrowleft", right: "arrowright", jump: "arrowup", shoot: "l" }
+  }
+];
+
+// --- Boss ---
+let boss = null;
+
+function createBoss() {
+  return {
+    x: 740, y: 310, w: 70, h: 70,
+    hp: 10, maxHp: 10,
+    vx: 0, vy: 0,
+    speed: 2.0,
+    phase: 1,
+    shootTimer: 0,
+    shootInterval: 90,
+    bounceTimer: 0,
+    dir: -1,
+    min: 600, max: 880,
+    alive: true,
+    hitFlash: 0,
+    dead: false,
+    deathTimer: 0
+  };
+}
+
+// --- Boss projectiles ---
+let bossProjectiles = [];
+
+// --- Levels ---
+const levels = [
+  {
+    title: "FASE 1",
+    hint: "ELIMINE OS INIMIGOS E PEGUEM AS CHAVES!",
+    bg: "#efefef",
+    platforms: [
+      { x: 0,   y: 460, w: 278, h: 80 },
+      { x: 358, y: 460, w: 602, h: 80 },
+      { x: 170, y: 300, w: 18, h: 160, isWall: true },
+      { x: 210, y: 390, w: 110, h: 18 },
+      { x: 360, y: 330, w: 110, h: 18 },
+      { x: 490, y: 270, w: 120, h: 18 },
+      { x: 640, y: 310, w: 140, h: 18 },
+      { x: 800, y: 220, w: 130, h: 18 },
+    ],
+    spikes: [
+      { x: 358, y: 440, count: 4 },
+      { x: 660, y: 440, count: 4 },
+    ],
+    enemies: [
+      { x: 400, y: 432, w: 28, h: 28, min: 360, max: 560, speed: 1.0, axis:"x", dir: 1,  hp:1, hitFlash:0, chase:true },
+      { x: 500, y: 432, w: 28, h: 28, min: 360, max: 560, speed: 1.2, axis:"x", dir:-1, hp:1, hitFlash:0, chase:true },
+      { x: 720, y: 432, w: 28, h: 28, min: 640, max: 950, speed: 1.1, axis:"x", dir: 1,  hp:1, hitFlash:0, chase:true },
+      { x: 850, y: 432, w: 28, h: 28, min: 640, max: 950, speed: 1.3, axis:"x", dir:-1, hp:1, hitFlash:0, chase:true },
+      { x: 660, y: 282, w: 28, h: 28, min: 642, max: 774, speed: 1.2, axis:"x", dir: 1,  hp:1, hitFlash:0, chase:true },
+    ],
+    keys: [
+      { owner:"p1", x: 515, y: 232, color:"#9b59d0" },
+      { owner:"p2", x: 840, y: 182, color:"#3993d4" },
+    ],
+    door: { x: 896, y: 385, w: 54, h: 75 }
+  },
+  {
+    title: "FASE 2",
+    hint: "MAIS INIMIGOS! ATENÇÃO AOS ESPINHOS!",
+    bg: "#e8f0ff",
+    platforms: [
+      { x: 0,   y: 460, w: 220, h: 80 },
+      { x: 290, y: 460, w: 670, h: 80 },
+      { x: 170, y: 310, w: 18, h: 150, isWall: true },
+      { x: 40,  y: 320, w: 120, h: 18 },
+      { x: 300, y: 390, w: 110, h: 18 },
+      { x: 430, y: 320, w: 110, h: 18 },
+      { x: 560, y: 250, w: 110, h: 18 },
+      { x: 700, y: 180, w: 130, h: 18 },
+      { x: 820, y: 280, w: 110, h: 18 },
+    ],
+    spikes: [
+      { x: 290, y: 440, count: 4 },
+      { x: 450, y: 440, count: 3 },
+      { x: 700, y: 160, count: 3 },
+    ],
+    enemies: [
+      { x: 330, y: 432, w:28, h:28, min:292, max:420, speed:1.3, axis:"x", dir: 1,  hp:1, hitFlash:0, chase:true },
+      { x: 520, y: 432, w:28, h:28, min:292, max:690, speed:1.4, axis:"x", dir:-1, hp:1, hitFlash:0, chase:true },
+      { x: 620, y: 432, w:28, h:28, min:292, max:690, speed:1.6, axis:"x", dir: 1,  hp:1, hitFlash:0, chase:true },
+      { x: 830, y: 432, w:28, h:28, min:710, max:955, speed:1.5, axis:"x", dir: 1,  hp:1, hitFlash:0, chase:true },
+      { x: 445, y: 292, w:28, h:28, min:432, max:534, speed:1.3, axis:"x", dir: 1,  hp:1, hitFlash:0, chase:true },
+      { x: 715, y: 152, w:28, h:28, min:702, max:822, speed:1.5, axis:"x", dir: 1,  hp:1, hitFlash:0, chase:true },
+      { x: 835, y: 252, w:28, h:28, min:822, max:924, speed:1.4, axis:"x", dir:-1, hp:1, hitFlash:0, chase:true },
+    ],
+    keys: [
+      { owner:"p1", x:  70, y: 282, color:"#9b59d0" },
+      { owner:"p2", x: 590, y: 212, color:"#3993d4" },
+    ],
+    door: { x: 890, y: 388, w: 54, h: 72 }
+  },
+  {
+    title: "FASE 3 - BOSS",
+    hint: "10 TIROS NO BOSS! TRABALHEM JUNTOS!",
+    bg: "#ffeaea",
+    platforms: [
+      { x: 0,   y: 460, w: 960, h: 80 },
+      { x: 170, y: 310, w: 18, h: 150, isWall: true },
+      { x: 60,  y: 360, w: 100, h: 18 },
+      { x: 250, y: 290, w: 120, h: 18 },
+      { x: 420, y: 220, w: 120, h: 18 },
+      { x: 600, y: 290, w: 120, h: 18 },
+      { x: 780, y: 360, w: 120, h: 18 },
+    ],
+    spikes: [
+      { x: 310, y: 440, count: 4 },
+      { x: 590, y: 440, count: 4 },
+    ],
+    enemies: [
+      { x: 250, y: 432, w:28, h:28, min:192, max:420, speed:1.5, axis:"x", dir: 1,  hp:1, hitFlash:0, chase:true },
+      { x: 650, y: 432, w:28, h:28, min:430, max:955, speed:1.6, axis:"x", dir:-1, hp:1, hitFlash:0, chase:true },
+      { x: 270, y: 262, w:28, h:28, min:252, max:362, speed:1.3, axis:"x", dir: 1,  hp:1, hitFlash:0, chase:true },
+    ],
+    keys: [
+      { owner:"p1", x:  80, y: 322, color:"#9b59d0" },
+      { owner:"p2", x: 810, y: 322, color:"#3993d4" },
+    ],
+    door: { x: 453, y: 144, w: 54, h: 76 },
+    hasBoss: true
+  }
+];
+
+let level = null;
+let levelKeys = [];
+
+document.addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if (!keys[k]) justPressed[k] = true;
+  keys[k] = true;
+  if (["arrowup","arrowdown","arrowleft","arrowright"," "].includes(e.key.toLowerCase())) e.preventDefault();
+});
+document.addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; });
+
+function rectsTouch(a, b) {
+  return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+}
+
+function cloneLevelData(idx) {
+  const orig = levels[idx];
+  level = JSON.parse(JSON.stringify(orig));
+  levelKeys = level.keys.map(k => ({ ...k, collected: false, w: 40, h: 48 }));
+  projectiles = [];
+  bossProjectiles = [];
+  boss = level.hasBoss ? createBoss() : null;
+  level.enemies.forEach(e => { e.hp = 1; e.hitFlash = 0; });
+}
+
+function loadLevel(idx) {
+  currentLevelIndex = idx;
+  cloneLevelData(idx);
+  players.forEach(p => {
+    p.x = p.spawnX; p.y = p.spawnY;
+    p.vx = 0; p.vy = 0;
+    p.hasKey = false; p.grounded = false;
+    p.jumpsLeft = p.maxJumps;
+    p.shootCooldown = 0;
+  });
+  showMessage(`${level.title}: ${level.hint}`);
+}
+
+function restartGame() {
+  players[0].lives = 3; players[1].lives = 3;
+  score = 0; gamePaused = false;
+  gameOverScreen = false; victoryScreen = false; screenTimer = 0;
+  loadLevel(0);
+}
+
+function showMessage(text, duration = 170) {
+  message = text; messageTimer = duration;
+}
+
+function updatePlayer(player) {
+  const left  = keys[player.controls.left];
+  const right = keys[player.controls.right];
+  const jumpP = justPressed[player.controls.jump];
+  const shootP= justPressed[player.controls.shoot];
+
+  if (left && !right) { player.vx -= 0.22; player.facingDir = -1; }
+  else if (right && !left) { player.vx += 0.22; player.facingDir = 1; }
+  else player.vx *= 0.78;
+
+  player.vx = Math.max(-player.speed, Math.min(player.speed, player.vx));
+  if (Math.abs(player.vx) < 0.05) player.vx = 0;
+
+  if (jumpP && player.jumpsLeft > 0) {
+    player.vy = player.grounded ? -player.jump : -player.doubleJump;
+    player.jumpsLeft--;
+    player.grounded = false;
+  }
+
+  // Shoot
+  if (player.shootCooldown > 0) player.shootCooldown--;
+  if (shootP && player.shootCooldown === 0) {
+    spawnProjectile(
+      player.x + (player.facingDir > 0 ? player.w : -14),
+      player.y + player.h / 2 - 3,
+      player.facingDir,
+      player.color,
+      player.id
+    );
+    player.shootCooldown = 18;
+    score += 1;
+  }
+
+  player.vy += gravity;
+  if (player.vy > maxFallSpeed) player.vy = maxFallSpeed;
+
+  // X movement + collision (skip walls for horizontal — only isWall blocks x)
+  player.x += player.vx;
+  for (const p of level.platforms) {
+    if (!rectsTouch(player, p)) continue;
+    if (p.isWall) {
+      // Block horizontal passage through wall
+      if (player.vx > 0) player.x = p.x - player.w;
+      else if (player.vx < 0) player.x = p.x + p.w;
+      else {
+        // Pushed into wall (e.g. from a fall): push out the nearest side
+        const overlapRight = (player.x + player.w) - p.x;
+        const overlapLeft  = (p.x + p.w) - player.x;
+        if (overlapRight < overlapLeft) player.x = p.x - player.w;
+        else player.x = p.x + p.w;
+      }
+      player.vx = 0;
+    } else {
+      // Normal platform: block horizontally only if not a floor (isWall already handled)
+      if (player.vx > 0) player.x = p.x - player.w;
+      else if (player.vx < 0) player.x = p.x + p.w;
+      player.vx = 0;
+    }
+  }
+
+  // Y movement + collision
+  player.y += player.vy;
+  player.grounded = false;
+  for (const p of level.platforms) {
+    if (!rectsTouch(player, p)) continue;
+    if (p.isWall) {
+      // Wall doesn't affect vertical movement — player can jump over/past it
+      continue;
+    }
+    if (player.vy > 0) {
+      player.y = p.y - player.h;
+      player.vy = 0;
+      player.grounded = true;
+      player.jumpsLeft = player.maxJumps;
+    } else if (player.vy < 0) {
+      player.y = p.y + p.h;
+      player.vy = 0;
+    }
+  }
+
+  player.x = Math.max(0, Math.min(WIDTH - player.w, player.x));
+  if (player.y > HEIGHT + 60) damagePlayer(player, "CAIU DO MAPA!");
+}
+
+function updateProjectiles() {
+  projectiles = projectiles.filter(proj => proj.alive && proj.x > -30 && proj.x < WIDTH + 30);
+
+  projectiles.forEach(proj => {
+    proj.x += proj.vx;
+
+    // Hit wall / platform
+    for (const p of level.platforms) {
+      if (rectsTouch(proj, p)) { proj.alive = false; return; }
+    }
+
+    // Hit enemies
+    level.enemies.forEach(enemy => {
+      if (!proj.alive) return;
+      if (rectsTouch(proj, enemy)) {
+        proj.alive = false;
+        enemy.hp--;
+        enemy.hitFlash = 8;
+        if (enemy.hp <= 0) { score += 20; }
+      }
+    });
+    level.enemies = level.enemies.filter(e => e.hp > 0);
+
+    // Hit boss
+    if (boss && boss.alive && !boss.dead && rectsTouch(proj, boss)) {
+      proj.alive = false;
+      boss.hp--;
+      boss.hitFlash = 10;
+      score += 15;
+      if (boss.hp <= 0) {
+        boss.dead = true;
+        boss.deathTimer = 120;
+        showMessage("BOSS DERROTADO! VÃO PARA A PORTA!", 200);
+      }
+    }
+  });
+}
+
+function updateBoss() {
+  if (!boss || !boss.alive) return;
+  if (boss.dead) {
+    boss.deathTimer--;
+    if (boss.deathTimer <= 0) boss.alive = false;
+    return;
+  }
+
+  if (boss.hitFlash > 0) boss.hitFlash--;
+
+  if (boss.hp <= 5) {
+    boss.phase = 2;
+    boss.speed = 3.2;
+    boss.shootInterval = 55;
+  }
+
+  boss.x += boss.speed * boss.dir;
+  if (boss.x < boss.min) { boss.dir = 1; boss.x = boss.min; }
+  if (boss.x > boss.max) { boss.dir = -1; boss.x = boss.max; }
+
+  boss.vy += gravity;
+  if (boss.vy > maxFallSpeed) boss.vy = maxFallSpeed;
+  boss.y += boss.vy;
+  for (const p of level.platforms) {
+    if (p.isWall) continue;
+    if (rectsTouch(boss, p)) {
+      if (boss.vy >= 0) { boss.y = p.y - boss.h; boss.vy = 0; }
+    }
+  }
+
+  boss.shootTimer++;
+  if (boss.shootTimer >= boss.shootInterval) {
+    boss.shootTimer = 0;
+    players.forEach(target => {
+      const dx = (target.x + target.w/2) - (boss.x + boss.w/2);
+      const dy = (target.y + target.h/2) - (boss.y + boss.h/2);
+      const len = Math.sqrt(dx*dx + dy*dy) || 1;
+      const sp = boss.phase === 2 ? 5.5 : 4.0;
+      bossProjectiles.push({
+        x: boss.x + boss.w/2 - 6,
+        y: boss.y + boss.h/2 - 6,
+        w: 12, h: 12,
+        vx: (dx/len) * sp,
+        vy: (dy/len) * sp,
+        alive: true
+      });
+    });
+  }
+}
+
+function updateBossProjectiles() {
+  bossProjectiles = bossProjectiles.filter(p => p.alive && p.x > -40 && p.x < WIDTH+40 && p.y < HEIGHT+40);
+  bossProjectiles.forEach(proj => {
+    proj.x += proj.vx;
+    proj.y += proj.vy;
+    for (const p of level.platforms) {
+      if (rectsTouch(proj, p)) { proj.alive = false; return; }
+    }
+    players.forEach(player => {
+      if (!proj.alive) return;
+      if (rectsTouch(proj, player)) {
+        proj.alive = false;
+        damagePlayer(player, "ACERTADO PELO BOSS!");
+      }
+    });
+  });
+}
+
+function wallBetween(ax, bx) {
+  const wall = level.platforms.find(p => p.isWall);
+  if (!wall) return false;
+  const wx = wall.x + wall.w / 2;
+  return (ax < wx && bx > wx) || (bx < wx && ax > wx);
+}
+
+function updateEnemies() {
+  level.enemies.forEach(enemy => {
+    if (enemy.hitFlash > 0) enemy.hitFlash--;
+
+    let chasing = false;
+    if (enemy.chase) {
+      let nearest = null;
+      let nearestDist = Infinity;
+      players.forEach(p => {
+        const dy = Math.abs((p.y + p.h/2) - (enemy.y + enemy.h/2));
+        const dx = Math.abs((p.x + p.w/2) - (enemy.x + enemy.w/2));
+        const blocked = wallBetween(enemy.x + enemy.w/2, p.x + p.w/2);
+        if (dy < 80 && dx < nearestDist && !blocked) {
+          nearestDist = dx;
+          nearest = p;
+        }
+      });
+      if (nearest && nearestDist < 220) {
+        const px = nearest.x + nearest.w/2;
+        const ex = enemy.x + enemy.w/2;
+        const chaseDir = px > ex ? 1 : -1;
+        const chaseSpeed = enemy.speed * 1.6;
+        const newX = enemy.x + chaseDir * chaseSpeed;
+        if (newX >= enemy.min && newX <= enemy.max) {
+          enemy.x = newX;
+          enemy.dir = chaseDir;
+          enemy._chasing = true;
+          chasing = true;
+        }
+      }
+    }
+
+    if (!chasing) {
+      enemy._chasing = false;
+      enemy.x += enemy.speed * enemy.dir;
+      if (enemy.x < enemy.min || enemy.x > enemy.max) {
+        enemy.dir *= -1;
+        enemy.x += enemy.speed * enemy.dir;
+      }
+    }
+  });
+}
+
+function checkHazards() {
+  players.forEach(player => {
+    for (const sg of level.spikes) {
+      for (let i = 0; i < sg.count; i++) {
+        const spike = { x: sg.x + i * 20, y: sg.y, w: 18, h: 20 };
+        if (rectsTouch(player, spike)) { damagePlayer(player, "ESPINHO!"); return; }
+      }
+    }
+    for (const enemy of level.enemies) {
+      if (rectsTouch(player, enemy)) { damagePlayer(player, "INIMIGO!"); return; }
+    }
+    if (boss && boss.alive && !boss.dead && rectsTouch(player, boss)) {
+      damagePlayer(player, "ENCOSTOU NO BOSS!");
+    }
+  });
+}
+
+function checkKeys() {
+  players.forEach(player => {
+    levelKeys.forEach(k => {
+      if (!k.collected && k.owner === player.id && rectsTouch(player, k)) {
+        k.collected = true; player.hasKey = true; score += 10;
+        showMessage(`${player.label} PEGOU A CHAVE!`);
+      }
+    });
+  });
+}
+
+function checkDoor() {
+  const door = level.door;
+  const t1 = rectsTouch(players[0], door);
+  const t2 = rectsTouch(players[1], door);
+  const open = players[0].hasKey && players[1].hasKey;
+  const bossOk = !level.hasBoss || (boss && !boss.alive);
+
+  if ((t1 || t2) && !open) { showMessage("PEGUEM AS DUAS CHAVES!"); }
+  if ((t1 || t2) && open && !bossOk) { showMessage("DERROTE O BOSS PRIMEIRO!"); }
+
+  if (t1 && t2 && open && bossOk) {
+    gamePaused = true;
+    if (currentLevelIndex < levels.length - 1) {
+      showMessage(`${level.title} CONCLUÍDA! PRÓXIMA FASE...`, 200);
+      setTimeout(() => { gamePaused = false; loadLevel(currentLevelIndex + 1); }, 1000);
+    } else {
+      best = Math.max(best, score);
+      victoryScreen = true;
+      screenTimer = 0;
+    }
+  }
+}
+
+function damagePlayer(player, reason) {
+  if (gamePaused) return;
+  gamePaused = true;
+  cameraShake = 14;
+  player.lives--;
+
+  if (player.lives <= 0) {
+    if (currentLevelIndex === levels.length - 1) {
+      best = Math.max(best, score);
+      gameOverScreen = true;
+      screenTimer = 0;
+    } else {
+      showMessage(`${player.label} MORREU! GAME OVER!`);
+      setTimeout(() => restartGame(), 1000);
+    }
+    return;
+  }
+
+  showMessage(`${player.label}: ${reason} TODOS VOLTAM AO INÍCIO!`);
+  setTimeout(() => { loadLevel(currentLevelIndex); gamePaused = false; }, 900);
+}
+
+function update() {
+  if (gameOverScreen || victoryScreen) {
+    screenTimer++;
+    if (screenTimer > 60 && (justPressed["enter"] || justPressed[" "])) {
+      gameOverScreen = false;
+      victoryScreen = false;
+      restartGame();
+    }
+    Object.keys(justPressed).forEach(k => delete justPressed[k]);
+    return;
+  }
+
+  if (!gamePaused) {
+    players.forEach(updatePlayer);
+    updateEnemies();
+    updateBoss();
+    updateProjectiles();
+    updateBossProjectiles();
+    checkKeys();
+    checkHazards();
+    checkDoor();
+  }
+  if (messageTimer > 0) messageTimer--;
+  if (cameraShake > 0) cameraShake--;
+  Object.keys(justPressed).forEach(k => delete justPressed[k]);
+}
+
+// ---- DRAW ----
+
+function drawStar(cx, cy, r, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(cx-r, cy-2, r*2, 4);
+  ctx.fillRect(cx-2, cy-r, 4, r*2);
+  ctx.fillRect(cx-Math.round(r*0.7), cy-Math.round(r*0.7), 4, 4);
+  ctx.fillRect(cx+Math.round(r*0.7)-4, cy-Math.round(r*0.7), 4, 4);
+  ctx.fillRect(cx-Math.round(r*0.7), cy+Math.round(r*0.7)-4, 4, 4);
+  ctx.fillRect(cx+Math.round(r*0.7)-4, cy+Math.round(r*0.7)-4, 4, 4);
+  ctx.fillRect(cx-4, cy-4, 8, 8);
+}
+
+function drawVictoryScreen() {
+  ctx.fillStyle = "rgba(0,0,0,0.75)";
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  const pw = 640, ph = 330;
+  const px = WIDTH/2 - pw/2, py = HEIGHT/2 - ph/2;
+
+  ctx.fillStyle = "#3a2800"; ctx.fillRect(px-6, py-6, pw+12, ph+12);
+  ctx.fillStyle = "#c8900a"; ctx.fillRect(px, py, pw, ph);
+  ctx.fillStyle = "#ffe066"; ctx.fillRect(px+8, py+8, pw-16, ph-16);
+
+  [[px+28,py+28],[px+pw-28,py+28],[px+28,py+ph-28],[px+pw-28,py+ph-28]].forEach(([sx,sy]) => drawStar(sx, sy, 14, "#ffd700"));
+
+  const tx = WIDTH/2 - 22, ty = py + 24;
+  ctx.fillStyle = "#e8b800";
+  ctx.fillRect(tx,    ty,    44, 28);
+  ctx.fillRect(tx-14, ty+5,  14, 16);
+  ctx.fillRect(tx+44, ty+5,  14, 16);
+  ctx.fillRect(tx+8,  ty+28, 28, 8);
+  ctx.fillRect(tx+2,  ty+36, 40, 10);
+  ctx.fillStyle = "#fff8c0";
+  ctx.fillRect(tx+6,  ty+5,  10, 8);
+
+  pixelText("PARABÉNS!", WIDTH/2, py+80, 48, "#7a3a00", "center");
+  pixelText("VOCÊS DERROTARAM O BOSS!", WIDTH/2, py+138, 24, "#5a2a00", "center");
+  pixelText("O REINO ESTÁ SALVO!", WIDTH/2, py+168, 20, "#7a4a00", "center");
+
+  ctx.fillStyle = "#b87a00"; ctx.fillRect(px+70, py+200, pw-140, 52);
+  ctx.fillStyle = "#ffe066"; ctx.fillRect(px+74, py+204, pw-148, 44);
+  pixelText(`PONTUAÇÃO FINAL: ${score}`, WIDTH/2, py+215, 22, "#7a3a00", "center");
+
+  if (screenTimer > 60 && Math.floor(screenTimer/20) % 2 === 0) {
+    pixelText("PRESSIONE ENTER PARA JOGAR NOVAMENTE", WIDTH/2, py+ph-30, 15, "#7a3a00", "center");
+  }
+}
+
+function drawGameOverScreen() {
+  ctx.fillStyle = "rgba(60,0,0,0.82)";
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+  const pw = 600, ph = 320;
+  const px = WIDTH/2 - pw/2, py = HEIGHT/2 - ph/2;
+
+  ctx.fillStyle = "#880000"; ctx.fillRect(px-6, py-6, pw+12, ph+12);
+  ctx.fillStyle = "#1a0000"; ctx.fillRect(px, py, pw, ph);
+  ctx.fillStyle = "#2d0000"; ctx.fillRect(px+6, py+6, pw-12, ph-12);
+
+  const sx = WIDTH/2 - 26, sy = py + 18;
+  ctx.fillStyle = "#cccccc";
+  ctx.fillRect(sx,    sy,    52, 38);
+  ctx.fillRect(sx-8,  sy+10, 8,  22);
+  ctx.fillRect(sx+52, sy+10, 8,  22);
+  ctx.fillRect(sx+8,  sy+38, 36, 16);
+  ctx.fillStyle = "#1a0000";
+  ctx.fillRect(sx+6,  sy+10, 14, 14);
+  ctx.fillRect(sx+32, sy+10, 14, 14);
+  ctx.fillRect(sx+20, sy+26, 12, 8);
+  ctx.fillRect(sx+16, sy+38, 2, 16);
+  ctx.fillRect(sx+26, sy+38, 2, 16);
+  ctx.fillRect(sx+36, sy+38, 2, 16);
+  ctx.fillStyle = "#ff2222";
+  ctx.fillRect(sx+7,  sy+11, 4,4); ctx.fillRect(sx+14, sy+11, 4,4);
+  ctx.fillRect(sx+14, sy+18, 4,4); ctx.fillRect(sx+7,  sy+18, 4,4);
+  ctx.fillRect(sx+33, sy+11, 4,4); ctx.fillRect(sx+40, sy+11, 4,4);
+  ctx.fillRect(sx+40, sy+18, 4,4); ctx.fillRect(sx+33, sy+18, 4,4);
+
+  pixelText("GAME OVER", WIDTH/2, py+96, 56, "#ff2222", "center");
+  pixelText("O BOSS VENCEU...", WIDTH/2, py+162, 26, "#ff5555", "center");
+  pixelText("TENTEM DE NOVO!", WIDTH/2, py+196, 20, "#ff4444", "center");
+
+  ctx.fillStyle = "#3d0000"; ctx.fillRect(px+80, py+226, pw-160, 46);
+  pixelText(`PONTUAÇÃO: ${score}`, WIDTH/2, py+238, 20, "#ff6666", "center");
+
+  if (screenTimer > 60 && Math.floor(screenTimer/20) % 2 === 0) {
+    pixelText("PRESSIONE ENTER PARA TENTAR NOVAMENTE", WIDTH/2, py+ph-28, 14, "#ff5555", "center");
+  }
+}
+
+function pixelText(text, x, y, size, color, align) {
+  ctx.fillStyle = color;
+  ctx.font = `900 ${size}px "Courier New"`;
+  ctx.textAlign = align || "left";
+  ctx.textBaseline = "top";
+  ctx.fillText(text, Math.round(x), Math.round(y));
+}
+
+function drawBackground() {
+  const bg = level ? level.bg : "#efefef";
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.fillStyle = "rgba(40,143,23,0.04)";
+  for (let x = 0; x < WIDTH; x += 32) ctx.fillRect(x, 0, 2, HEIGHT);
+  for (let y = 0; y < HEIGHT; y += 32) ctx.fillRect(0, y, WIDTH, 2);
+
+  if (level && level.hasBoss && boss && !boss.dead) {
+    const pulse = 0.04 + 0.03 * Math.sin(Date.now() / 300);
+    ctx.fillStyle = `rgba(200,0,0,${pulse})`;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  }
+}
+
+function drawPlatform(p) {
+  if (p.isWall) {
+    ctx.fillStyle = "#5a4a3a";
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.fillStyle = "#7a6a58";
+    for (let row = 0; row < p.h; row += 20) {
+      const offset = (Math.floor(row / 20) % 2) * 9;
+      for (let col = offset; col < p.w + 18; col += 18) {
+        ctx.fillRect(p.x + col, p.y + row, 14, 16);
+      }
+    }
+    ctx.fillStyle = "#9a8a78";
+    ctx.fillRect(p.x, p.y, 3, p.h);
+    ctx.fillRect(p.x + p.w - 3, p.y, 3, p.h);
+    ctx.fillStyle = "#e8a000";
+    ctx.fillRect(p.x, p.y, p.w, 4);
+    ctx.fillRect(p.x, p.y + p.h - 4, p.w, 4);
+    pixelText("▲", p.x + p.w/2, p.y - 22, 14, "#e8a000", "center");
+    return;
+  }
+  ctx.fillStyle = "#2d8f12";
+  ctx.fillRect(p.x, p.y, p.w, p.h);
+  ctx.fillStyle = "#43c513";
+  ctx.fillRect(p.x, p.y, p.w, 10);
+  ctx.fillStyle = "#1f6e0b";
+  ctx.fillRect(p.x, p.y + p.h - 7, p.w, 7);
+  ctx.fillStyle = "#6fff36";
+  for (let i = 8; i < p.w; i += 30) {
+    ctx.fillRect(p.x+i, p.y-5, 5, 5);
+    ctx.fillRect(p.x+i+6, p.y-9, 4, 9);
+    ctx.fillRect(p.x+i+11, p.y-4, 5, 4);
+  }
+}
+
+function drawSpike(x, y) {
+  ctx.fillStyle = "#b91c1c";
+  ctx.fillRect(x+5, y, 6, 4); ctx.fillRect(x+3, y+4, 10, 4);
+  ctx.fillRect(x+1, y+8, 14, 4); ctx.fillRect(x, y+12, 18, 8);
+  ctx.fillStyle = "#ff3131"; ctx.fillRect(x+6, y+4, 3, 10);
+}
+
+function drawEnemy(enemy) {
+  const flash = enemy.hitFlash > 0;
+  const isChasing = enemy._chasing;
+
+  ctx.fillStyle = flash ? "#fff" : "#161616";
+  ctx.fillRect(enemy.x+2, enemy.y+2, enemy.w-4, enemy.h-4);
+  ctx.fillStyle = flash ? "#ffaaaa" : (isChasing ? "#cc2200" : "#f04545");
+  ctx.fillRect(enemy.x, enemy.y+8, enemy.w, 10);
+  ctx.fillStyle = isChasing ? "#ff0" : "#ffffff";
+  ctx.fillRect(enemy.x+5, enemy.y+10, 5, 5);
+  ctx.fillRect(enemy.x+14, enemy.y+10, 5, 5);
+  ctx.fillStyle = "#333";
+  ctx.fillRect(enemy.x+3, enemy.y+enemy.h-4, enemy.w-6, 4);
+  if (isChasing && !flash) {
+    ctx.fillStyle = "#ff0";
+    ctx.fillRect(enemy.x+10, enemy.y-10, 8, 7);
+    ctx.fillRect(enemy.x+12, enemy.y-2, 4, 2);
+  }
+  ctx.fillStyle = "#ff2222";
+  ctx.fillRect(enemy.x+4, enemy.y-6, enemy.w-8, 4);
+}
+
+function drawBoss() {
+  if (!boss || !boss.alive) return;
+
+  const bx = Math.round(boss.x);
+  const by = Math.round(boss.y);
+  const flash = boss.hitFlash > 0;
+  const dead = boss.dead;
+
+  if (dead) {
+    const alpha = boss.deathTimer / 120;
+    ctx.globalAlpha = alpha;
+    const shake = Math.round((Math.random()-0.5)*6);
+    ctx.fillStyle = "#ffaa00";
+    ctx.fillRect(bx+shake, by, boss.w, boss.h);
+    ctx.globalAlpha = 1;
+    return;
+  }
+
+  ctx.fillStyle = flash ? "#fff" : "#8b0000";
+  ctx.fillRect(bx, by+10, boss.w, boss.h-10);
+  ctx.fillStyle = flash ? "#faa" : "#c0392b";
+  ctx.fillRect(bx+8, by, boss.w-16, 22);
+  ctx.fillStyle = flash ? "#fdd" : "#7d0000";
+  ctx.fillRect(bx+10, by-14, 10, 14);
+  ctx.fillRect(bx+boss.w-20, by-14, 10, 14);
+  ctx.fillRect(bx+8, by-18, 14, 5);
+  ctx.fillRect(bx+boss.w-22, by-18, 14, 5);
+  const eyeColor = boss.phase === 2 ? "#ffffaa" : "#ffff00";
+  ctx.fillStyle = eyeColor;
+  ctx.fillRect(bx+14, by+5, 10, 8);
+  ctx.fillRect(bx+boss.w-24, by+5, 10, 8);
+  ctx.fillStyle = "#111";
+  ctx.fillRect(bx+17, by+7, 4, 4);
+  ctx.fillRect(bx+boss.w-21, by+7, 4, 4);
+  ctx.fillStyle = "#550000";
+  ctx.fillRect(bx+16, by+16, boss.w-32, 4);
+  ctx.fillStyle = "#444";
+  ctx.fillRect(bx+4, by+22, boss.w-8, 18);
+  ctx.fillStyle = "#666";
+  ctx.fillRect(bx+8, by+24, 16, 12);
+  ctx.fillRect(bx+boss.w-24, by+24, 16, 12);
+  ctx.fillStyle = "#7d0000";
+  ctx.fillRect(bx+6, by+boss.h-14, 18, 14);
+  ctx.fillRect(bx+boss.w-24, by+boss.h-14, 18, 14);
+  ctx.fillStyle = "#444";
+  ctx.fillRect(bx+4, by+boss.h-6, 22, 6);
+  ctx.fillRect(bx+boss.w-26, by+boss.h-6, 22, 6);
+
+  const barW = 120;
+  const barX = bx + boss.w/2 - barW/2;
+  const barY = by - 28;
+  ctx.fillStyle = "#111";
+  ctx.fillRect(barX-2, barY-2, barW+4, 16);
+  ctx.fillStyle = "#550000";
+  ctx.fillRect(barX, barY, barW, 12);
+  ctx.fillStyle = boss.hp > 5 ? "#e74c3c" : "#ff0000";
+  ctx.fillRect(barX, barY, barW * (boss.hp / boss.maxHp), 12);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(barX, barY, barW * (boss.hp / boss.maxHp), 3);
+  pixelText(`BOSS ${boss.hp}/${boss.maxHp}`, barX + barW/2, barY - 16, 14, "#e74c3c", "center");
+}
+
+function drawProjectile(proj) {
+  if (!proj.alive) return;
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(proj.x+2, proj.y+2, proj.w-4, proj.h-4);
+  ctx.fillStyle = proj.color;
+  ctx.fillRect(proj.x, proj.y, proj.w, proj.h);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(proj.x+2, proj.y+1, 4, 2);
+}
+
+function drawBossProjectile(proj) {
+  if (!proj.alive) return;
+  ctx.fillStyle = "#ff4400";
+  ctx.fillRect(proj.x, proj.y, proj.w, proj.h);
+  ctx.fillStyle = "#ffaa00";
+  ctx.fillRect(proj.x+2, proj.y+2, proj.w-4, proj.h-4);
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(proj.x+4, proj.y+4, 4, 4);
+}
+
+function drawCat(player) {
+  const x = Math.round(player.x);
+  const y = Math.round(player.y);
+  const flip = player.facingDir < 0;
+
+  ctx.save();
+  if (flip) {
+    ctx.translate(x + player.w, 0);
+    ctx.scale(-1, 1);
+    drawCatBody(0, y, player);
+    ctx.fillStyle = "#333";
+    ctx.fillRect(player.w - 2, y + 18, 14, 7);
+    ctx.fillRect(player.w + 5, y + 20, 8, 5);
+  } else {
+    drawCatBody(x, y, player);
+    ctx.fillStyle = "#333";
+    ctx.fillRect(x + player.w - 2, y + 18, 14, 7);
+    ctx.fillRect(x + player.w + 5, y + 20, 8, 5);
+  }
+  ctx.restore();
+
+  pixelText(player.label, x + 14, y - 24, 17, player.color, "center");
+  if (player.hasKey) {
+    ctx.fillStyle = player.color;
+    ctx.fillRect(x + 2, y - 10, 10, 10);
+    ctx.fillRect(x + 5, y, 4, 8);
+  }
+}
+
+function drawCatBody(x, y, player) {
+  ctx.fillStyle = player.dark;
+  ctx.fillRect(x+3, y+8, 22, 22);
+  ctx.fillRect(x+1, y+4, 8, 8);
+  ctx.fillRect(x+19, y+4, 8, 8);
+  ctx.fillRect(x+22, y+24, 8, 6);
+
+  ctx.fillStyle = player.color;
+  ctx.fillRect(x+5, y+10, 18, 18);
+  ctx.fillRect(x+3, y+6, 6, 6);
+  ctx.fillRect(x+19, y+6, 6, 6);
+  ctx.fillRect(x+7, y+28, 6, 6);
+  ctx.fillRect(x+16, y+28, 6, 6);
+  ctx.fillRect(x+24, y+22, 5, 6);
+
+  ctx.fillStyle = "#070707";
+  ctx.fillRect(x+8, y+16, 5, 6);
+  ctx.fillRect(x+17, y+16, 5, 6);
+
+  ctx.fillStyle = "rgba(255,255,255,0.5)";
+  ctx.fillRect(x+7, y+11, 5, 3);
+}
+
+function drawKey(k) {
+  if (k.collected) return;
+  const x = Math.round(k.x), y = Math.round(k.y);
+  const bob = Math.round(Math.sin(Date.now() / 350) * 3);
+  const ky = y + bob;
+
+  ctx.fillStyle = "#1f1f1f";
+  ctx.fillRect(x+4, ky+2, 18, 18);
+  ctx.fillRect(x+10, ky+18, 8, 18);
+  ctx.fillRect(x+17, ky+28, 7, 5);
+  ctx.fillRect(x+17, ky+35, 6, 5);
+
+  ctx.fillStyle = k.color;
+  ctx.fillRect(x+6, ky+4, 14, 14);
+  ctx.fillRect(x+12, ky+18, 5, 18);
+  ctx.fillRect(x+17, ky+29, 6, 3);
+  ctx.fillRect(x+17, ky+36, 5, 3);
+
+  ctx.fillStyle = "#efefef";
+  ctx.fillRect(x+10, ky+8, 6, 6);
+}
+
+function drawDoor() {
+  const door = level.door;
+  const bossOk = !level.hasBoss || (boss && !boss.alive);
+  const open = players[0].hasKey && players[1].hasKey && bossOk;
+
+  ctx.fillStyle = "#111";
+  ctx.fillRect(door.x-4, door.y-4, door.w+8, door.h+8);
+  ctx.fillStyle = open ? "#2bbf31" : "#3a3a3a";
+  ctx.fillRect(door.x, door.y, door.w, door.h);
+  ctx.fillStyle = open ? "#76ff68" : "#696969";
+  ctx.fillRect(door.x+6, door.y+6, door.w-12, door.h-12);
+  ctx.fillStyle = "#151515";
+  ctx.fillRect(door.x+23, door.y+28, 9, 15);
+  ctx.fillRect(door.x+19, door.y+43, 17, 6);
+
+  drawSmallKeyIcon(door.x+4, door.y-32, players[0].hasKey ? players[0].color : "#777");
+  drawSmallKeyIcon(door.x+28, door.y-32, players[1].hasKey ? players[1].color : "#777");
+}
+
+function drawSmallKeyIcon(x, y, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, 14, 14);
+  ctx.fillRect(x+6, y+14, 4, 12);
+  ctx.fillRect(x+10, y+22, 6, 3);
+  ctx.fillStyle = "#efefef";
+  ctx.fillRect(x+4, y+4, 5, 5);
+}
+
+function drawHUD() {
+  ctx.fillStyle = "#efefef";
+  ctx.fillRect(18, 18, 165, 54);
+  ctx.strokeStyle = "#2b8f17"; ctx.lineWidth = 4;
+  ctx.strokeRect(18, 18, 165, 54);
+  pixelText(String(score), 100, 28, 32, "#2b8f17", "center");
+
+  pixelText(`BEST ${best}`, WIDTH-22, 22, 28, "#2b8f17", "right");
+  pixelText(level.title, WIDTH/2, 20, 20, "#2b8f17", "center");
+  pixelText("F / L = ATIRAR", WIDTH/2, 45, 14, "#6a40b8", "center");
+
+  drawLives(24, 88, players[0]);
+  drawLives(24, 115, players[1]);
+
+  if (messageTimer > 0) {
+    const alpha = Math.min(1, messageTimer / 28);
+    ctx.globalAlpha = alpha;
+    pixelText(message, WIDTH/2, 90, 20, "#2b8f17", "center");
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawLives(x, y, player) {
+  pixelText(player.label, x, y, 17, player.color);
+  for (let i = 0; i < 3; i++) {
+    ctx.fillStyle = i < player.lives ? "#ff3434" : "#999";
+    const hx = x + 38 + i * 22;
+    ctx.fillRect(hx, y+2, 7, 7);
+    ctx.fillRect(hx+8, y+2, 7, 7);
+    ctx.fillRect(hx, y+9, 15, 7);
+    ctx.fillRect(hx+2, y+16, 11, 5);
+  }
+  ctx.fillStyle = player.hasKey ? player.color : "#999";
+  ctx.fillRect(x+112, y+2, 10, 10);
+  ctx.fillRect(x+116, y+12, 4, 10);
+  ctx.fillRect(x+120, y+18, 6, 3);
+}
+
+function render() {
+  if (victoryScreen) { drawVictoryScreen(); return; }
+  if (gameOverScreen) { drawGameOverScreen(); return; }
+
+  drawBackground();
+
+  ctx.save();
+  if (cameraShake > 0) {
+    const sx = Math.round((Math.random()-0.5)*cameraShake);
+    const sy = Math.round((Math.random()-0.5)*cameraShake);
+    ctx.translate(sx, sy);
+  }
+
+  level.platforms.forEach(drawPlatform);
+
+  level.spikes.forEach(sg => {
+    for (let i = 0; i < sg.count; i++) drawSpike(sg.x + i*20, sg.y);
+  });
+
+  level.enemies.forEach(drawEnemy);
+  levelKeys.forEach(drawKey);
+  drawDoor();
+  drawBoss();
+
+  projectiles.forEach(drawProjectile);
+  bossProjectiles.forEach(drawBossProjectile);
+
+  players.forEach(drawCat);
+  ctx.restore();
+
+  drawHUD();
+}
+
+function loop() {
+  update(); render();
+  requestAnimationFrame(loop);
+}
+
+loadLevel(0);
+loop();
+</script>
+</body>
+</html>
